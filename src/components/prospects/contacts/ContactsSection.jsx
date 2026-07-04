@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Plus, Pencil, Trash2, Mail, Phone as PhoneIcon } from 'lucide-react'
+import { Plus, Pencil, Trash2, Mail, Phone as PhoneIcon, RefreshCw } from 'lucide-react'
 import { useAuth, authFetch } from '../../../context/AuthContext'
 import { parseLocalDate } from '../tasks/taskUtils'
 import ContactEditor from './ContactEditor'
@@ -8,7 +8,7 @@ import ContactEditor from './ContactEditor'
 // previously lived only in free text. Manual-entry MVP: list + inline
 // add/edit/delete. Add/delete emit activity-log entries server-side, so the
 // parent passes onActivityChanged to refresh its feed.
-export default function ContactsSection({ prospectId, onActivityChanged }) {
+export default function ContactsSection({ prospectId, onActivityChanged, onRefreshContact, refreshSignal = 0 }) {
   const { user } = useAuth()
   const [contacts, setContacts] = useState([])
   const [loading, setLoading] = useState(true)
@@ -40,6 +40,14 @@ export default function ContactsSection({ prospectId, onActivityChanged }) {
   useEffect(() => {
     fetchContacts()
   }, [fetchContacts])
+
+  // Re-fetch when the parent bumps refreshSignal (after a contact-refresh accept writes). Skips
+  // the initial mount (the effect above already fetches then).
+  const didRefreshMount = useRef(false)
+  useEffect(() => {
+    if (!didRefreshMount.current) { didRefreshMount.current = true; return }
+    fetchContacts()
+  }, [refreshSignal]) // eslint-disable-line react-hooks/exhaustive-deps -- refetch trigger only
 
   const handleCreate = async (fields) => {
     const res = await authFetch('/api/prospects?action=contacts', {
@@ -173,6 +181,16 @@ export default function ContactsSection({ prospectId, onActivityChanged }) {
                     )}
                   </div>
                   <div className="flex gap-1 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+                    {onRefreshContact && (
+                      <button
+                        type="button"
+                        onClick={() => onRefreshContact(contact)}
+                        className="p-1 text-gray-400 hover:text-[#041E42] rounded hover:bg-gray-100"
+                        title="Find where they are now (deep research)"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => { setEditingId(contact.id); setAdding(false) }}

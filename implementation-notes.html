@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Implementation Notes — Research Brief Prompt Regeneration</title>
+<title>Implementation Notes — Stale-Contact Deep-Research Refresh</title>
 <style>
-  body { font: 15px/1.55 -apple-system, Segoe UI, Roboto, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; color: #1a2233; }
+  body { font: 15px/1.55 -apple-system, Segoe UI, Roboto, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1a2233; }
   h1 { color: #041E42; font-size: 1.5rem; border-bottom: 3px solid #041E42; padding-bottom: .4rem; }
   h2 { color: #041E42; font-size: 1.15rem; margin-top: 1.8rem; }
   h3 { font-size: 1rem; margin-top: 1.2rem; color: #2563EB; }
   code { background: #f1f3f7; padding: .1rem .35rem; border-radius: 4px; font-size: .9em; }
-  pre { background: #0f172a; color: #e2e8f0; padding: .8rem 1rem; border-radius: 8px; overflow-x: auto; font-size: .85em; }
+  pre { background: #0f172a; color: #e2e8f0; padding: .8rem 1rem; border-radius: 8px; overflow-x: auto; font-size: .82em; }
   .tag { display: inline-block; font-size: .72rem; font-weight: 700; padding: .12rem .5rem; border-radius: 999px; vertical-align: middle; }
   .decision { background: #dbeafe; color: #1e40af; }
   .deviation { background: #fef3c7; color: #92400e; }
@@ -21,80 +21,74 @@
   th, td { border: 1px solid #d1d8e3; padding: .4rem .6rem; text-align: left; font-size: .9em; vertical-align: top; }
   th { background: #eef2f8; }
   .muted { color: #64748b; }
-  ul { margin: .4rem 0; }
   .status { background:#fef3c7; border-left:4px solid #d97706; padding:.6rem .9rem; border-radius:6px; }
 </style>
 </head>
 <body>
 
-<h1>Research Brief Prompt Regeneration</h1>
-<p class="muted">Branch <code>claude/research-brief-prompt-regen-96sgr2</code>. Add two regenerate-prompt modes (Refresh / Clean-slate) inside the Edit Brief modal, with editable output. Frontend-only; no backend, schema, template, or ontology changes.</p>
+<h1>Stale-Contact Deep-Research Refresh</h1>
+<p class="muted">From a cold contact, generate a targeted "where are they now" deep-research prompt → paste findings → review PROPOSALS (with certainty + sources) → accept/reject per finding. New companies enter via the standard Layer-1 prospect insert. Nothing auto-mutates.</p>
 
-<p class="status"><strong>Status: IMPLEMENTED &amp; verified.</strong> Build passes; clean-mode output byte-identical to the old generator; both modes verified against a real prospect; ontology decoupling proven. Change surface = 2 components + 1 new util (+ these docs). No <code>api/</code>, template, DB, or ontology changes.</p>
+<p class="status"><strong>Status: IMPLEMENTED &amp; verified (logic + build); UI click-through pending Kyle's preview.</strong> Frontend-only; zero backend/DB/ontology changes. Confirmed decisions: reuse existing endpoints · note-only, never delete.</p>
 
-<h2>Key correction to the spec's premise (must-read)</h2>
-<h3><span class="tag deviation">DEVIATION</span> Saving a brief does NOT trigger Layer-2 ontology extraction</h3>
-<p>The task states "Saving a research brief triggers Layer-2 ontology extraction." <strong>Verified false against the code.</strong> Layer-2 extraction is a fully manual flow: the user copies an extraction prompt (<code>ExtractionPromptModal</code>) or clicks "Extract with AI" (read-only <code>?action=ai-extract-ontology</code>), then <em>manually confirms an import</em> (<code>?action=import-ontology-extraction</code> — the only Layer-2 writer). The <code>attach</code>, <code>update-attachment</code>, and <code>delete-attachment</code> handlers perform <strong>zero ontology writes</strong>; there is no FK from the ontology tables to <code>prospect_attachments</code>.</p>
-<ul>
-  <li><strong>Idempotent re-extraction guardrail:</strong> satisfied trivially — re-saving a brief is a no-op on the ontology, so nothing can be duplicated/orphaned. I will NOT change the save/extraction path.</li>
-  <li><strong>This feature is upstream of extraction entirely</strong> — it only generates prompt <em>text</em> to copy into an external session. It never writes a brief, let alone extracts from one.</li>
-  <li><span class="tag open">OPEN</span> Pre-existing latent issue (out of scope): stale Layer-2 edges are never pruned across brief revisions (Layer-1 rebuild preserves Layer-2 by design; nothing reconciles removed mentions). Flagging, not fixing.</li>
-</ul>
+<h2>Decisive recon findings that shaped the design</h2>
 
-<h2>Design decisions</h2>
+<h3><span class="tag deviation">CONSTRAINT</span> The in-app LLM (Together.ai) cannot browse the web</h3>
+<p>Verified three ways (assistant tool list, repo-wide grep for <code>web_search/browse/tavily/…</code>, and the fact that <code>ai-extract-ontology</code> sends no tools): <code>meta-llama/Llama-3.3-70B-Instruct-Turbo</code> via <code>api.together.xyz</code> is plain inference with <strong>no live web access</strong>. A server-side agentic "where are they now" would <em>fabricate</em> — the wrong failure mode for hard-to-verify people data. Baseline = the external-Claude-with-web-search prompt-paste flow (the pattern the codebase already uses). The spec's "agentic option" is noted-and-rejected, not built.</p>
 
-<h3><span class="tag decision">DECISION</span> Reuse the single generator via a shared util</h3>
-<p>Today the generator lives inline in <code>ResearchPromptModal.jsx</code> (<code>injectVariables</code> + a module template cache). To honor "reuse, don't reinvent," I'll extract it into <code>src/utils/researchPrompt.js</code> and point <em>both</em> the existing modal and the new Edit-Brief buttons at it (single source of truth). Clean-mode output is byte-identical to today's, so the existing flow doesn't change behavior.</p>
-<pre>buildResearchPrompt(prospect, { mode: 'clean' | 'refresh', existingBrief })
-  clean   -> injectVariables(template, prospect)            // identical to today
-  refresh -> [UPDATE directive] + base prompt + [prior brief appended for reference]</pre>
+<h3><span class="tag decision">DECISION</span> Reuse the ontology confidence vocabulary for the certainty score</h3>
+<p>Per the spec. Ontology models <code>Confirmed</code> / <code>Likely</code> / <code>Inferred</code> (green/yellow/gray pills in <code>ImportOntologyModal</code>). Each finding carries one + <code>sources[]</code>. Mapping: <em>Confirmed</em> = corroborated by an authoritative/current source; <em>Likely</em> = one credible but non-authoritative/dated source; <em>Inferred</em> = weak/indirect → verify manually. Distinct from dedupe <em>match</em> confidence (<code>fdaMatch</code> <code>strong/possible/weak</code>).</p>
 
-<h3><span class="tag decision">DECISION</span> Editable output via a dedicated textarea, separate from brief content</h3>
-<p>The regenerated prompt is copy-only text for an external session — NOT the saved brief. It must not share the brief-content textarea (risk: user saves the prompt as the brief). It gets its own labeled, editable <code>&lt;textarea&gt;</code> + Copy button. (Note: the existing "Generate Research Prompt" modal is actually read-only <code>&lt;pre&gt;</code> today — see Open Question 3.)</p>
+<h3><span class="tag decision">DECISION</span> Frontend-only; propose path writes nothing; accept reuses tested endpoints</h3>
+<p>Mirrors <code>ExtractionPromptModal</code> + <code>ImportOntologyModal</code>. <strong>No-auto-mutation is structural:</strong> parse/preview performs zero writes; writes happen only on explicit per-finding Accept, each calling a tested endpoint — contact update → PATCH <code>?action=contacts</code>; new contact → POST <code>?action=contacts</code>; new company → POST <code>/api/prospects</code> (Layer-1 auto-derives). There is no server surface that "applies findings," so nothing can mutate without an explicit accept. Zero backend/DB/ontology changes.</p>
 
-<h3><span class="tag decision">DECISION</span> "Refresh" seeds from the live edit-modal content</h3>
-<p>Refresh mode seeds from the modal's current <code>content</code> state (what the user sees, == saved brief unless they've edited it in-modal), falling back to <code>existingAttachment.content</code>.</p>
+<h3><span class="tag decision">DECISION</span> New companies through <code>POST /api/prospects</code>; dedupe surfaced; category NULL by default</h3>
+<p>That endpoint has no dedupe and there's no UNIQUE on <code>company</code>, so the review step surfaces likely matches (<code>fdaMatch.normalizeCompanyName</code> over the fetched company list) and requires explicit "create anyway" on an exact normalized match. Accepted companies insert with <code>category</code> NULL (honest-stub convention) unless the research proposes a category mapping to a known parent group; a novel category (<code>getParentCategory → 'Other'</code>) is stop-and-confirm.</p>
 
-<h2>Ambiguous spec items — proposed defaults (will refine with Kyle)</h2>
-<table>
-  <tr><th>Item</th><th>Proposed default</th></tr>
-  <tr><td>Refresh button label</td><td><code>Refresh prompt (find what's new)</code></td></tr>
-  <tr><td>Clean-slate button label</td><td><code>Clean-slate prompt (from fields)</code></td></tr>
-  <tr><td>"What's new" phrasing (prepended directive)</td><td>"UPDATE MODE: A prior research brief for this company already exists (included at the end for reference). Prioritize what has <em>changed or is new</em> since it was written — new signals, acquisitions/ownership changes, leadership, capacity/press additions, certifications, facilities. Extend and correct the prior brief rather than starting over."</td></tr>
-  <tr><td>Prior-brief delimiter</td><td>Appended under <code>=== EXISTING RESEARCH BRIEF (reference — identify changes since this) ===</code></td></tr>
-</table>
+<h3><span class="tag decision">DECISION</span> "Moved on" = note-append, never delete</h3>
+<p>Accepting a moved-on finding appends a dated, sourced note to the existing contact (via PATCH <code>?action=contacts</code>). The old record is never deleted/overwritten; removal stays a separate manual action.</p>
 
-<h2>Decisions confirmed with Kyle (check-in)</h2>
-<ul>
-  <li><span class="tag done">Q1 → RESOLVED</span> <strong>Leave the save/extraction path untouched.</strong> Regenerate only produces prompt text; the manual extraction flow is unchanged. Stale-edge pruning explicitly out of scope.</li>
-  <li><span class="tag done">Q2 → RESOLVED</span> <strong>Inline within the Edit Brief modal.</strong> Implemented as a third content view ("Regenerate prompt") reusing the existing Edit/Preview swap — no new modal, no changes to ProspectDetail's Escape/z-index orchestration (its guard already covers <code>editingBrief</code>).</li>
-  <li><span class="tag done">Q3 → RESOLVED</span> <strong>Make both editable.</strong> The pre-brief ResearchPromptModal was upgraded from a read-only <code>&lt;pre&gt;</code> to an editable <code>&lt;textarea&gt;</code>; the new regenerate output is editable too.</li>
-</ul>
+<h2>Proposed findings JSON (draft — refine during build)</h2>
+<pre>{
+  "person": "Jane Doe",
+  "company_on_file": "Acme Molding",
+  "summary": "one-line human summary",
+  "findings": [
+    { "type": "contact_update", "certainty": "Likely", "sources": ["https://…"],
+      "rationale": "…", "fields": { "role": "VP Engineering", "email": "jane@acme.com" } },
+    { "type": "moved_on", "certainty": "Confirmed", "sources": ["…"],
+      "rationale": "…", "to_company": "NewCo Plastics" },
+    { "type": "new_company", "certainty": "Likely", "sources": ["…"], "rationale": "…",
+      "company": { "company": "NewCo Plastics", "website": "newco.com", "city": "Dayton", "state": "OH", "notes": "…" } },
+    { "type": "new_contact", "certainty": "Likely", "sources": ["…"], "rationale": "…",
+      "target": "new_company | same_prospect", "contact": { "name": "Jane Doe", "role": "VP Ops", "email": "jane@newco.com" } }
+  ]
+}</pre>
+<p class="muted">Each finding renders as an accept/reject card. Linked findings (new_company + new_contact→new_company) create in dependency order.</p>
 
 <h2>Verification</h2>
 <ul>
-  <li><span class="tag done">BUILD</span> <code>npm run build</code> → passes (2644 modules; pre-existing chunk-size warning only).</li>
-  <li><span class="tag done">NO REGRESSION</span> Node harness (real on-disk template, actual util): <strong>clean-mode output is byte-identical</strong> to the pre-refactor <code>injectVariables</code>; default mode === clean; refresh with empty/null brief falls back to clean. 10/10 checks pass.</li>
-  <li><span class="tag done">REFRESH</span> Refresh output starts with the UPDATE directive, embeds the full base prompt, appends the "EXISTING RESEARCH BRIEF" section with the prior brief text, and has no leftover <code>{{vars}}</code>.</li>
-  <li><span class="tag done">REAL PROSPECT</span> Generated both modes against a live prospect (#1 C&amp;J Industries) from <code>DATABASE_URL</code>: clean 15,369 chars, refresh 25,057 chars, all template variables resolve against real columns (no leftover placeholders).</li>
-  <li><span class="tag done">ONTOLOGY DECOUPLING</span> Read-only DB check: 0 columns in <code>ontology_entities</code>/<code>ontology_relationships</code> reference an attachment; the company's Layer-2 edge count is unaffected by brief operations because the <code>attach</code>/<code>update-attachment</code>/<code>delete-attachment</code> handlers (unmodified) contain zero ontology SQL. (Prod currently holds <em>no</em> Layer-2 edges at all — Layer-2 is a sparsely-used manual flow.) So a re-saved brief's edges can't be duplicated or orphaned.</li>
-  <li><span class="tag done">EXISTING PATH</span> Save endpoints (<code>attach</code>/<code>update-attachment</code>) and the brief-content textarea are untouched; the regenerate output is held in separate state and is copy-only, so the edit→re-upload path is unchanged.</li>
+  <li><span class="tag done">BUILD</span> <code>npm run build</code> passes (2646 modules; pre-existing chunk-size warning only).</li>
+  <li><span class="tag done">LOGIC</span> Node harness (real on-disk template + real DB contact): <code>parseContactFindings</code> handles fenced / prose-wrapped / bare JSON and returns null on junk; <code>validateContactFindings</code> passes a good payload and flags bad type / bad certainty / missing required fields / non-object / empty; <code>buildContactRefreshPrompt</code> against a real contact (Philip Katen @ Plastikos Inc.) resolves all <code>{{vars}}</code> (no leftovers) and includes the contact + company. 13/13 pass.</li>
+  <li><span class="tag done">DEDUPE</span> Against the live 925-company set: proposing a legal-suffix-stripped variant ("Plastikos") surfaces the existing "Plastikos Inc." (#926); an exact name surfaces it; a novel name surfaces nothing. The "link instead of create" gate fires on real matches. 3/3 pass.</li>
+  <li><span class="tag done">LAYER-1 (by construction)</span> Accepting a new company calls <code>POST /api/prospects</code>, whose handler (recon-verified, unchanged) runs <code>rebuildOntologyForProspect</code> → Company node auto-derives. Category is never sent, so no enum drift.</li>
+  <li><span class="tag open">PREVIEW</span> The one thing this environment can't exercise (no local server / prod session token, per CLAUDE.md's no-local-dev note): the click-through accept in the deployed app — Refresh → paste → Accept creates/updates the real rows, reject leaves them untouched, no dup/orphan. This is Kyle's preview check, same as prior AI features. Endpoints are the existing tested ones, so risk is low.</li>
 </ul>
 
-<h2>Final button labels &amp; phrasing (shipped)</h2>
+<h2>Resolved during build</h2>
 <ul>
-  <li>Tab: <strong>Regenerate prompt</strong> (edit mode only, right-aligned in the toggle row).</li>
-  <li>Buttons: <strong>Refresh prompt (find what's new)</strong> · <strong>Clean-slate prompt (from fields)</strong>.</li>
-  <li>Copy-only guard text: "Generate a prompt to run in a new research session. This is copy-only — it does not change the saved brief."</li>
+  <li>ProspectDetail already exposes <code>onRefresh</code> (global list refetch, used after flag/resolve/activity). Wired as a one-shot on modal close when any write was applied — so a newly-created company appears in the list without a full reload.</li>
 </ul>
 
-<h2>Files in play</h2>
+<h2>Files in play (baseline)</h2>
 <ul>
-  <li><span class="tag done">NEW</span> <code>src/utils/researchPrompt.js</code> — shared generator.</li>
-  <li><code>src/components/prospects/ResearchPromptModal.jsx</code> — call the util (clean mode).</li>
-  <li><code>src/components/prospects/AttachResearchModal.jsx</code> — add the two buttons + editable prompt field (edit mode only).</li>
-  <li><code>CLAUDE.md</code> — document the generator + manual-extraction clarification.</li>
-  <li><strong>Untouched:</strong> all of <code>api/</code>, DB, <code>public/prompts/deep-research-template.md</code>, ontology.</li>
+  <li><span class="tag done">NEW</span> <code>public/prompts/contact-refresh-template.md</code></li>
+  <li><span class="tag done">NEW</span> <code>src/utils/contactRefreshPrompt.js</code> (build + parse + validate)</li>
+  <li><span class="tag done">NEW</span> <code>src/components/prospects/contacts/ContactRefreshModal.jsx</code></li>
+  <li><code>src/components/prospects/contacts/ContactsSection.jsx</code> — per-contact Refresh button + props</li>
+  <li><code>src/components/prospects/ProspectDetail.jsx</code> — modal state + Escape guard + post-accept refresh wiring</li>
+  <li><code>CLAUDE.md</code> — contacts model, Layer-1 path, prompt/propose pattern, no-web-browsing note</li>
+  <li><strong>Untouched (baseline):</strong> <code>api/</code>, DB schema, ontology tables, other templates</li>
 </ul>
 
 </body>
