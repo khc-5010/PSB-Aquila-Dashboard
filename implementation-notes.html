@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Implementation Notes — Read-Only Reasoning Assistant (Phase 1, Prompt 1)</title>
+<title>Implementation Notes — Research Brief Prompt Regeneration</title>
 <style>
   body { font: 15px/1.55 -apple-system, Segoe UI, Roboto, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; color: #1a2233; }
   h1 { color: #041E42; font-size: 1.5rem; border-bottom: 3px solid #041E42; padding-bottom: .4rem; }
@@ -16,89 +16,85 @@
   .deviation { background: #fef3c7; color: #92400e; }
   .tradeoff { background: #e0e7ff; color: #3730a3; }
   .open { background: #fee2e2; color: #991b1b; }
+  .done { background: #dcfce7; color: #166534; }
   table { border-collapse: collapse; width: 100%; margin: .6rem 0; }
   th, td { border: 1px solid #d1d8e3; padding: .4rem .6rem; text-align: left; font-size: .9em; vertical-align: top; }
   th { background: #eef2f8; }
   .muted { color: #64748b; }
   ul { margin: .4rem 0; }
+  .status { background:#fef3c7; border-left:4px solid #d97706; padding:.6rem .9rem; border-radius:6px; }
 </style>
 </head>
 <body>
 
-<h1>Read-Only Reasoning Assistant — Backend (Phase 1, Prompt 1)</h1>
-<p class="muted">Branch <code>claude/loving-allen-ubj6j4</code>. Endpoint <code>POST /api/prospects?action=assistant</code>. One new <code>?action=</code> arm + module-scope helpers in <code>api/prospects.js</code>. No new files, no schema changes, no DB writes, no SDK. Grounded in <code>tasks/agent-phase1-findings.md</code>.</p>
+<h1>Research Brief Prompt Regeneration</h1>
+<p class="muted">Branch <code>claude/research-brief-prompt-regen-96sgr2</code>. Add two regenerate-prompt modes (Refresh / Clean-slate) inside the Edit Brief modal, with editable output. Frontend-only; no backend, schema, template, or ontology changes.</p>
 
-<p style="background:#fef3c7;border-left:4px solid #d97706;padding:.6rem .9rem;border-radius:6px;"><strong>Update — provider switched to Together.ai.</strong> Originally built against the Anthropic Messages API; mid-task Kyle switched the assistant to <strong>Together.ai</strong> (OpenAI-compatible chat completions) and chose model <code>deepseek-ai/DeepSeek-V3</code>. Env var is <code>TOGETHER_AI_API</code> (already set in Vercel Preview). The five SQL tool executors were unchanged — only the LLM plumbing (request/response shape, tool format, system-prompt placement, auth header) was converted. Details in the provider decision below.</p>
+<p class="status"><strong>Status: IMPLEMENTED &amp; verified.</strong> Build passes; clean-mode output byte-identical to the old generator; both modes verified against a real prospect; ontology decoupling proven. Change surface = 2 components + 1 new util (+ these docs). No <code>api/</code>, template, DB, or ontology changes.</p>
 
-<h2>What was built</h2>
+<h2>Key correction to the spec's premise (must-read)</h2>
+<h3><span class="tag deviation">DEVIATION</span> Saving a brief does NOT trigger Layer-2 ontology extraction</h3>
+<p>The task states "Saving a research brief triggers Layer-2 ontology extraction." <strong>Verified false against the code.</strong> Layer-2 extraction is a fully manual flow: the user copies an extraction prompt (<code>ExtractionPromptModal</code>) or clicks "Extract with AI" (read-only <code>?action=ai-extract-ontology</code>), then <em>manually confirms an import</em> (<code>?action=import-ontology-extraction</code> — the only Layer-2 writer). The <code>attach</code>, <code>update-attachment</code>, and <code>delete-attachment</code> handlers perform <strong>zero ontology writes</strong>; there is no FK from the ontology tables to <code>prospect_attachments</code>.</p>
 <ul>
-  <li>A module-scope block (just above the handler in <code>api/prospects.js</code>): constants (<code>ASSISTANT_MODEL = 'claude-sonnet-4-6'</code>, <code>ASSISTANT_MAX_TURNS = 8</code>, <code>ASSISTANT_MAX_TOKENS = 2048</code>), the <code>ASSISTANT_SYSTEM</code> prompt (verbatim from spec), the <code>ASSISTANT_TOOLS</code> array (5 tools, verbatim), five <strong>SELECT-only</strong> executors, and a <code>runAssistantTool</code> dispatcher.</li>
-  <li>A <code>POST ?action=assistant</code> arm inserted in the POST block, immediately after <code>rebuild-ontology-layer1</code>. It validates the body, builds the system prompt (+ prospect-context line), runs the Anthropic Messages API tool-use loop via plain <code>fetch</code>, and returns <code>{ answer, toolsUsed }</code>.</li>
+  <li><strong>Idempotent re-extraction guardrail:</strong> satisfied trivially — re-saving a brief is a no-op on the ontology, so nothing can be duplicated/orphaned. I will NOT change the save/extraction path.</li>
+  <li><strong>This feature is upstream of extraction entirely</strong> — it only generates prompt <em>text</em> to copy into an external session. It never writes a brief, let alone extracts from one.</li>
+  <li><span class="tag open">OPEN</span> Pre-existing latent issue (out of scope): stale Layer-2 edges are never pruned across brief revisions (Layer-1 rebuild preserves Layer-2 by design; nothing reconciles removed mentions). Flagging, not fixing.</li>
 </ul>
 
-<h2>Contract (matches Prompt 2)</h2>
-<pre>POST /api/prospects?action=assistant   (Authorization: Bearer &lt;session_token&gt;)
-body:  { messages: [{ role: "user"|"assistant", content: "..." }], prospectId: 123 | null }
-200:   { answer: "...markdown...", toolsUsed: ["search_prospects", ...] }
-400 malformed body · 401 auth (requireAuth) · 500 safe message (never leaks key/stack)</pre>
+<h2>Design decisions</h2>
 
-<h2>Key decisions</h2>
+<h3><span class="tag decision">DECISION</span> Reuse the single generator via a shared util</h3>
+<p>Today the generator lives inline in <code>ResearchPromptModal.jsx</code> (<code>injectVariables</code> + a module template cache). To honor "reuse, don't reinvent," I'll extract it into <code>src/utils/researchPrompt.js</code> and point <em>both</em> the existing modal and the new Edit-Brief buttons at it (single source of truth). Clean-mode output is byte-identical to today's, so the existing flow doesn't change behavior.</p>
+<pre>buildResearchPrompt(prospect, { mode: 'clean' | 'refresh', existingBrief })
+  clean   -> injectVariables(template, prospect)            // identical to today
+  refresh -> [UPDATE directive] + base prompt + [prior brief appended for reference]</pre>
 
-<h3><span class="tag decision">DECISION</span> Auth: no new code — the file-level guard already covers it</h3>
-<p>Recon found <code>api/prospects.js:861-864</code> runs <code>requireAuth</code> for <em>every</em> action except <code>GET daily-digest</code>. A new POST action is therefore auth-gated automatically. Adding a second <code>requireAuth</code> call inside the arm would be redundant (and the <code>authUser</code> from the file-level call is block-scoped, so it isn't reachable here anyway — and Prompt 1 needs no DB writes, so no attribution is required).</p>
+<h3><span class="tag decision">DECISION</span> Editable output via a dedicated textarea, separate from brief content</h3>
+<p>The regenerated prompt is copy-only text for an external session — NOT the saved brief. It must not share the brief-content textarea (risk: user saves the prompt as the brief). It gets its own labeled, editable <code>&lt;textarea&gt;</code> + Copy button. (Note: the existing "Generate Research Prompt" modal is actually read-only <code>&lt;pre&gt;</code> today — see Open Question 3.)</p>
 
-<h3><span class="tag decision">DECISION</span> Provider: Together.ai (OpenAI-compatible), model <code>deepseek-ai/DeepSeek-V3</code></h3>
-<p>Plain <code>fetch</code> to <code>https://api.together.xyz/v1/chat/completions</code> with <code>Authorization: Bearer ${TOGETHER_AI_API}</code> (house style; the Resend call at <code>~1062</code> is the fetch template). OpenAI-compatible shape: the system prompt is the first <code>messages</code> entry (not a top-level field); tools are mapped to <code>{type:'function', function:{name, description, parameters}}</code> at call time (the neutral defs keep <code>input_schema</code>, mapped to <code>parameters</code>); tool calls return on <code>choices[0].message.tool_calls</code> with <code>finish_reason === 'tool_calls'</code>; each result goes back as a separate <code>{role:'tool', tool_call_id, content}</code> message; <code>arguments</code> arrive as a JSON string and are <code>JSON.parse</code>d (guarded). No SDK, no streaming (single JSON response). The five SQL executors are provider-agnostic — unchanged by the switch; only <code>callModel</code> + the endpoint/model/auth constants changed.</p>
+<h3><span class="tag decision">DECISION</span> "Refresh" seeds from the live edit-modal content</h3>
+<p>Refresh mode seeds from the modal's current <code>content</code> state (what the user sees, == saved brief unless they've edited it in-modal), falling back to <code>existingAttachment.content</code>.</p>
 
-<h3><span class="tag decision">DECISION</span> Tool SELECTs mirror existing arms verbatim</h3>
+<h2>Ambiguous spec items — proposed defaults (will refine with Kyle)</h2>
 <table>
-  <tr><th>Tool</th><th>Mirrors</th><th>Shape returned</th></tr>
-  <tr><td><code>search_prospects</code></td><td>GET list arm (<code>~2915–3043</code>), <code>sql.query(text,$N)</code></td><td>trimmed rows (id, company, city, state, category, priority, top_signal, key_certifications, signal_count, press_count, cwp_contacts, status, group). LIMIT min(limit||25, 50).</td></tr>
-  <tr><td><code>get_prospect</code></td><td><code>export-json</code> bundle (<code>~2450+</code>), trimmed</td><td>explicit columns (never <code>SELECT *</code>) + conversion_count; 1-hop typed corporate links; contacts; <code>has_research_brief</code> + ~500-char <code>brief_excerpt</code>.</td></tr>
-  <tr><td><code>find_similar_prospects</code></td><td><code>ontology-similar</code> (<code>~1887–1963</code>)</td><td><code>{ target, similar[] }</code> (id, company, city, state, sharedEdges, sharedEntities, similarity). LIMIT min(limit||5, 15).</td></tr>
-  <tr><td><code>query_ontology</code></td><td><code>ontology-query</code> (<code>~1784–1879</code>)</td><td><code>{ results[], criteria }</code>; AND across categories, OR within; LIMIT 25.</td></tr>
-  <tr><td><code>get_research_brief</code></td><td><code>prospect_attachments</code> where <code>attachment_type='research_brief'</code></td><td>full content capped ~8000 chars, or a "none on file" note.</td></tr>
+  <tr><th>Item</th><th>Proposed default</th></tr>
+  <tr><td>Refresh button label</td><td><code>Refresh prompt (find what's new)</code></td></tr>
+  <tr><td>Clean-slate button label</td><td><code>Clean-slate prompt (from fields)</code></td></tr>
+  <tr><td>"What's new" phrasing (prepended directive)</td><td>"UPDATE MODE: A prior research brief for this company already exists (included at the end for reference). Prioritize what has <em>changed or is new</em> since it was written — new signals, acquisitions/ownership changes, leadership, capacity/press additions, certifications, facilities. Extend and correct the prior brief rather than starting over."</td></tr>
+  <tr><td>Prior-brief delimiter</td><td>Appended under <code>=== EXISTING RESEARCH BRIEF (reference — identify changes since this) ===</code></td></tr>
 </table>
 
-<h3><span class="tag decision">DECISION</span> Tool-use loop &amp; cap behaviour</h3>
+<h2>Decisions confirmed with Kyle (check-in)</h2>
 <ul>
-  <li><code>stop_reason === 'tool_use'</code> → append the assistant turn verbatim (carries <code>tool_use</code> blocks), run each tool read-only, append a single user turn of <code>tool_result</code> blocks, loop.</li>
-  <li>Terminal (<code>end_turn</code> / <code>max_tokens</code> / <code>stop_sequence</code> / <code>refusal</code>) → join <code>text</code> blocks into <code>answer</code>; <code>refusal</code> returns a canned safe line.</li>
-  <li>On the MAX_TURNS cap, one final call with <code>tool_choice: {type:'none'}</code> forces a text wrap-up (tools stay in the payload so the prior tool turns in history remain valid), returning the best answer + a "(reached the reasoning-step limit.)" note.</li>
-  <li>Failed tool → <code>tool_result</code> with <code>is_error:true</code> and a safe <code>{error}</code> (never a raw stack). Each stringified tool_result is hard-capped at 12000 chars as a backstop on top of the per-tool bounds.</li>
+  <li><span class="tag done">Q1 → RESOLVED</span> <strong>Leave the save/extraction path untouched.</strong> Regenerate only produces prompt text; the manual extraction flow is unchanged. Stale-edge pruning explicitly out of scope.</li>
+  <li><span class="tag done">Q2 → RESOLVED</span> <strong>Inline within the Edit Brief modal.</strong> Implemented as a third content view ("Regenerate prompt") reusing the existing Edit/Preview swap — no new modal, no changes to ProspectDetail's Escape/z-index orchestration (its guard already covers <code>editingBrief</code>).</li>
+  <li><span class="tag done">Q3 → RESOLVED</span> <strong>Make both editable.</strong> The pre-brief ResearchPromptModal was upgraded from a read-only <code>&lt;pre&gt;</code> to an editable <code>&lt;textarea&gt;</code>; the new regenerate output is editable too.</li>
 </ul>
 
-<h2>Deviations from spec (small, intentional)</h2>
+<h2>Verification</h2>
 <ul>
-  <li><span class="tag deviation">DEVIATION</span> <strong>MAX_TURNS wrap-up uses <code>tool_choice:{type:'none'}</code> instead of omitting <code>tools</code>.</strong> The spec said "one final call with <code>tools</code> omitted." Omitting <code>tools</code> while the message history still contains <code>tool_use</code>/<code>tool_result</code> blocks risks an API validation error; keeping <code>tools</code> present and forcing <code>tool_choice:none</code> achieves the same "must produce text" outcome safely. Same observable behaviour.</li>
-  <li><span class="tag deviation">DEVIATION</span> <strong><code>search_prospects</code> free-text matches <code>company</code> + <code>notes</code> only</strong> (per the tool description), not the wider client-side search field set. Kept narrow to match what the model is told the tool does.</li>
+  <li><span class="tag done">BUILD</span> <code>npm run build</code> → passes (2644 modules; pre-existing chunk-size warning only).</li>
+  <li><span class="tag done">NO REGRESSION</span> Node harness (real on-disk template, actual util): <strong>clean-mode output is byte-identical</strong> to the pre-refactor <code>injectVariables</code>; default mode === clean; refresh with empty/null brief falls back to clean. 10/10 checks pass.</li>
+  <li><span class="tag done">REFRESH</span> Refresh output starts with the UPDATE directive, embeds the full base prompt, appends the "EXISTING RESEARCH BRIEF" section with the prior brief text, and has no leftover <code>{{vars}}</code>.</li>
+  <li><span class="tag done">REAL PROSPECT</span> Generated both modes against a live prospect (#1 C&amp;J Industries) from <code>DATABASE_URL</code>: clean 15,369 chars, refresh 25,057 chars, all template variables resolve against real columns (no leftover placeholders).</li>
+  <li><span class="tag done">ONTOLOGY DECOUPLING</span> Read-only DB check: 0 columns in <code>ontology_entities</code>/<code>ontology_relationships</code> reference an attachment; the company's Layer-2 edge count is unaffected by brief operations because the <code>attach</code>/<code>update-attachment</code>/<code>delete-attachment</code> handlers (unmodified) contain zero ontology SQL. (Prod currently holds <em>no</em> Layer-2 edges at all — Layer-2 is a sparsely-used manual flow.) So a re-saved brief's edges can't be duplicated or orphaned.</li>
+  <li><span class="tag done">EXISTING PATH</span> Save endpoints (<code>attach</code>/<code>update-attachment</code>) and the brief-content textarea are untouched; the regenerate output is held in separate state and is copy-only, so the edit→re-upload path is unchanged.</li>
 </ul>
 
-<h2>Tradeoffs</h2>
+<h2>Final button labels &amp; phrasing (shipped)</h2>
 <ul>
-  <li><span class="tag tradeoff">TRADEOFF</span> <code>get_prospect</code> returns the full company row (explicit columns), which is verbose, vs. a hand-picked few. Chose completeness because the assistant's job is sizing-up/comparison and the row is bounded; the brief is excerpted (500 chars) and contact notes capped (200 chars) to control tokens.</li>
-  <li><span class="tag tradeoff">TRADEOFF</span> Single JSON response, no streaming. Simpler, and it matches the serverless "await everything before <code>res.end()</code>" rule. A typing indicator on the client covers the wait (Prompt 2).</li>
-  <li><span class="tag tradeoff">TRADEOFF</span> <code>ontology-neighborhood</code> is deliberately <em>not</em> a tool — it needs an <code>ontology_entities</code> id, not a prospect id. <code>find_similar_prospects</code> covers prospect-centric comparison directly.</li>
+  <li>Tab: <strong>Regenerate prompt</strong> (edit mode only, right-aligned in the toggle row).</li>
+  <li>Buttons: <strong>Refresh prompt (find what's new)</strong> · <strong>Clean-slate prompt (from fields)</strong>.</li>
+  <li>Copy-only guard text: "Generate a prompt to run in a new research session. This is copy-only — it does not change the saved brief."</li>
 </ul>
 
-<h2>Verification done here (read-only / offline)</h2>
+<h2>Files in play</h2>
 <ul>
-  <li><code>node --check api/prospects.js</code> → <strong>SYNTAX OK</strong>.</li>
-  <li><code>npm run build</code> → <strong>built</strong> (frontend untouched; chunk-size warning is pre-existing).</li>
-  <li>Read-only SQL smoke test against the live <code>DATABASE_URL</code> — all five tool queries execute and return correctly-shaped data: <code>search_prospects</code> (10 rows, all columns resolve), <code>get_prospect</code> (43 cols + conversion_count, link/contact/brief sub-queries run), <code>find_similar</code> (real shared ontology entities), <code>query_ontology</code> "ISO 13485" (25 medical molders), <code>get_research_brief</code> (correct "none" path).</li>
-</ul>
-<p class="muted">Note: I ran <code>npm ci</code> to materialise the existing lockfile-pinned dependencies so the build and DB smoke test could run. No new dependency was added (the feature uses native <code>fetch</code>); <code>node_modules</code> is gitignored.</p>
-
-<h2>Not verifiable here — the live checkpoint (needs Kyle + Vercel preview)</h2>
-<ul>
-  <li><span class="tag open">OPEN</span> <code>TOGETHER_AI_API</code> is set in <strong>Vercel → Preview</strong> (confirmed by Kyle); add it to <strong>Production</strong> before the prod deploy. It is not present in this build environment, so the live loop can only run on the preview, not here.</li>
-  <li><span class="tag open">OPEN</span> The three spec questions (ISO 13485 list; summarize-this-company; compare-to-similar) must return grounded answers against the preview deploy before Prompt 2 starts. Kyle provides the preview URL + a <code>session_token</code>; I run them via <code>curl</code> from here and report answers + <code>toolsUsed</code>.</li>
-</ul>
-
-<h2>Open questions for Kyle</h2>
-<ul>
-  <li><strong>Resolved:</strong> provider = Together.ai; model = DeepSeek-V3; verification = Kyle sends the preview URL + a session token and I run the three checks.</li>
-  <li>Should the assistant log each query to <code>prospect_activity_log</code> for an audit trail? (Out of scope for Prompt 1 — it would be the only DB write; flagged for a possible follow-up. If yes, it must be a bare INSERT, not the <code>add-activity</code> action, to avoid clobbering <code>suggested_next_step</code>.)</li>
+  <li><span class="tag done">NEW</span> <code>src/utils/researchPrompt.js</code> — shared generator.</li>
+  <li><code>src/components/prospects/ResearchPromptModal.jsx</code> — call the util (clean mode).</li>
+  <li><code>src/components/prospects/AttachResearchModal.jsx</code> — add the two buttons + editable prompt field (edit mode only).</li>
+  <li><code>CLAUDE.md</code> — document the generator + manual-extraction clarification.</li>
+  <li><strong>Untouched:</strong> all of <code>api/</code>, DB, <code>public/prompts/deep-research-template.md</code>, ontology.</li>
 </ul>
 
 </body>
