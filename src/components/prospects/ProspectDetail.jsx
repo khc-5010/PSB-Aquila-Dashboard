@@ -19,6 +19,7 @@ import NeighborhoodPanel from '../ontology/NeighborhoodPanel'
 import FdaEnrichment from './FdaEnrichment'
 import TasksSection from './tasks/TasksSection'
 import ContactsSection from './contacts/ContactsSection'
+import ContactRefreshModal from './contacts/ContactRefreshModal'
 
 const GROUP_OPTIONS = ['Group 1', 'Group 2', 'Time-Sensitive', 'Infrastructure', 'Unassigned']
 const STATUS_OPTIONS = ['Identified', 'Prioritized', 'Research Complete', 'Outreach Ready', 'Converted', 'Nurture']
@@ -258,6 +259,9 @@ function ProspectDetail({ prospect, onClose, onUpdate, onRefresh, prospectNavLis
   const [showAssistantModal, setShowAssistantModal] = useState(false)
   const [assistantMode, setAssistantMode] = useState('chat') // 'chat' | 'draft'
   const [editingBrief, setEditingBrief] = useState(null)
+  const [refreshingContact, setRefreshingContact] = useState(null) // stale-contact deep-research refresh
+  const [contactsSignal, setContactsSignal] = useState(0) // bump to re-fetch ContactsSection after an accept
+  const refreshDirtyRef = useRef(false) // did the refresh modal apply any write? (global refetch on close)
   const [attachments, setAttachments] = useState([])
 
   // Activity log state
@@ -329,7 +333,7 @@ function ProspectDetail({ prospect, onClose, onUpdate, onRefresh, prospectNavLis
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
-        const anySubModalOpen = showPromptModal || showAttachModal || showConvertModal || showExtractionModal || showImportModal || showExportModal || showAssistantModal || editingBrief || showFlagInput
+        const anySubModalOpen = showPromptModal || showAttachModal || showConvertModal || showExtractionModal || showImportModal || showExportModal || showAssistantModal || editingBrief || refreshingContact || showFlagInput
         if (!anySubModalOpen) {
           onClose()
         }
@@ -337,7 +341,7 @@ function ProspectDetail({ prospect, onClose, onUpdate, onRefresh, prospectNavLis
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [onClose, showPromptModal, showAttachModal, showConvertModal, showExtractionModal, showImportModal, showExportModal, showAssistantModal, editingBrief, showFlagInput])
+  }, [onClose, showPromptModal, showAttachModal, showConvertModal, showExtractionModal, showImportModal, showExportModal, showAssistantModal, editingBrief, refreshingContact, showFlagInput])
 
   // Prev/next navigation
   const currentIndex = prospectNavList ? prospectNavList.indexOf(prospect?.id) : -1
@@ -1148,7 +1152,12 @@ function ProspectDetail({ prospect, onClose, onUpdate, onRefresh, prospectNavLis
                 {/* Contacts (QA audit E5) — structured person-level data;
                     travels with the JSON export (schema 1.1) */}
                 <Section title="Contacts" defaultOpen={true}>
-                  <ContactsSection prospectId={p.id} onActivityChanged={fetchActivityLog} />
+                  <ContactsSection
+                    prospectId={p.id}
+                    onActivityChanged={fetchActivityLog}
+                    onRefreshContact={setRefreshingContact}
+                    refreshSignal={contactsSignal}
+                  />
                 </Section>
 
                 {/* PSB Relationship */}
@@ -1213,6 +1222,24 @@ function ProspectDetail({ prospect, onClose, onUpdate, onRefresh, prospectNavLis
           onSaved={() => {
             setEditingBrief(null)
             handleBriefSaved()
+          }}
+        />
+      )}
+      {refreshingContact && (
+        <ContactRefreshModal
+          contact={refreshingContact}
+          prospect={p}
+          onClose={() => {
+            setRefreshingContact(null)
+            if (refreshDirtyRef.current) {
+              refreshDirtyRef.current = false
+              if (onRefresh) onRefresh() // pick up any newly-created company in the global list
+            }
+          }}
+          onApplied={() => {
+            refreshDirtyRef.current = true
+            setContactsSignal((s) => s + 1) // re-fetch the contacts list behind the modal
+            fetchActivityLog() // new contact/company writes emit activity-log entries
           }}
         />
       )}

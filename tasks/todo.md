@@ -1,102 +1,72 @@
-# Task: Research Brief Prompt Regeneration (persist / regenerate from Edit Brief modal)
+# Task: Stale-Contact Deep-Research Refresh
 
-**Branch:** `claude/research-brief-prompt-regen-96sgr2`
-**Type:** Frontend-only (prompt generation is 100% client-side). No backend, no schema, no template edits.
-**Status:** COMPLETE — implemented + verified (build, byte-identity, real-prospect, ontology decoupling); docs updated. Check-in answers: leave extraction untouched · inline in modal · make both editable.
+**Branch:** `claude/research-brief-prompt-regen-96sgr2` (restarted from `origin/main` @ 51c3c9e after PR #159 merged)
+**Type:** Frontend-only, reusing existing endpoints. Mirrors the "generate prompt → run externally → paste JSON → validate → preview → human-confirm → write" pattern. NO backend/DB/ontology changes.
+**Status:** COMPLETE — implemented + verified (build, logic harness, dedupe against live data). UI click-through accept pending Kyle's preview (env has no local server). Ready to commit.
 
 ## Goal
-Add the ability to regenerate the research-brief prompt at any time from inside the existing
-**Edit Brief** modal, in two modes, with the output landing in an **editable** field before copy:
-1. **Refresh / Update** — regenerate seeded with the existing brief, so a re-run looks for what's
-   *new or changed* since the last brief.
-2. **Re-run / Clean slate** — regenerate from the company's structured fields only, ignoring the
-   prior brief, so it can be hand-edited (e.g. "this site is part of a larger enterprise").
+From a contact that's gone cold, run a targeted "where are they now" deep research and surface, **as reviewable proposals** (nothing auto-mutates):
+- whether they've moved on from the company on file,
+- a fresh contact and/or a newly discovered company worth adding,
+- an **AI certainty score + sources** on each finding.
+Accept/reject per finding; accepted new companies enter via the standard prospect-insert (Layer-1 auto-derives).
+
+## Check-in decisions (confirmed)
+1. **Write mechanism:** reuse existing endpoints (contacts PATCH/POST + prospect-create POST). Zero backend change.
+2. **"Moved on":** note-append only, never delete.
+3. Stated: paste-baseline only (Together.ai has no web browsing); certainty = ontology `Confirmed/Likely/Inferred`; Refresh on every contact (subtle stale hint from `last_contacted`).
 
 ---
 
-## RECON FINDINGS (verified against working tree)
+## RECON FINDINGS (verified against live Neon DB + working tree)
 
-### Prompt generation (the function to reuse)
-- **`src/components/prospects/ResearchPromptModal.jsx`** — the ONLY prompt generator + its sole entry point.
-  - Template fetched at line ~19: `fetch('/prompts/deep-research-template.md')`, cached in a module-level `templateCache`.
-  - `injectVariables(template, p)` (lines ~33–39): regex `template.replace(/\{\{(\w+)\}\}/g, (m,key) => p[key] ?? 'N/A')`.
-    **Identity map** — every `{{var}}` == a `prospect_companies` column name. No mapping object to extend.
-  - **Output is READ-ONLY** — renders in a `<pre>` (lines ~82–84); footer is only Close + Copy to Clipboard.
-    (The task assumed it was editable; it is not. New feature must add an editable `<textarea>`.)
-  - The template has **no `{{brief_content}}` slot** — the research prompt never sees brief text.
-    "Seeded with existing brief" must be composed *around* the base prompt, not via a template var.
-- Launched from `ProspectDetail.jsx:790` ("Generate Research Prompt" button → `setShowPromptModal(true)`).
+### Contacts model — `prospect_contacts`
+- Cols: `id`, `prospect_id` (FK→prospect_companies, ON DELETE CASCADE), `name` (NOT NULL), `role`, `email`, `phone`, `notes`, `source`, `last_contacted` (DATE), `created_by`, `created_at`, `updated_at`. **No status/staleness column; no UNIQUE on (prospect_id,email).**
+- CRUD (all `?action=contacts` in `api/prospects.js`): GET list `:3113`; POST create `:4302` (logs `Contact added:`); PATCH update `:4793` via `contact_id` (**no** activity log); DELETE `:3794` via `contact_id`+`deleted_by` (logs `Contact removed:`).
+- UI: `src/components/prospects/contacts/ContactsSection.jsx` — props `{ prospectId, onActivityChanged }`, self-fetches; per-contact hover cluster (`Pencil`/`Trash2`) at `:175-192` = home for a "Refresh" button. `ContactEditor.jsx` = inline form. Rendered at `ProspectDetail.jsx:1151`.
 
-### Button-swap logic
-- **`ProspectDetail.jsx:352`** — `const researchBrief = attachments.find(a => a.attachment_type === 'research_brief')`.
-- **`ProspectDetail.jsx:770–804`** — ternary on `researchBrief`:
-  - brief present → renders `<ResearchBriefPanel>` (which contains the **"Edit Brief"** button, `ResearchBriefPanel.jsx:115–125`, fires `onEdit` → `setEditingBrief(researchBrief)` at `:777`).
-  - no brief → shows "Generate Research Prompt" + "Attach Research Brief" buttons.
+### Layer-1 company create (required path for new companies)
+- `POST /api/prospects` (no action) `:4675` — only `company` required; INSERT then `rebuildOntologyForProspect(sql, id)` `:4707` auto-derives the Company node. **Canonical path.** No dedupe / no UNIQUE on `company` → check existence myself.
 
-### Edit Brief modal (where the two buttons go)
-- **`src/components/prospects/AttachResearchModal.jsx`** (139 lines) — handles BOTH create + edit.
-  - Props: `{ prospect, onClose, onSaved, existingAttachment = null }`; `const isEditing = !!existingAttachment` (:7).
-  - Rendered edit-mode at `ProspectDetail.jsx:1208–1218` (`existingAttachment={editingBrief}`).
-  - Layout: header (:60–71) → Edit/Preview toggle row (:73–88) → body textarea/preview (:90–108) → footer button cluster (:110–134, `Cancel` + `Update/Save`).
-  - Save: `handleSave()` (:13–55) POSTs to `?action=update-attachment` (edit) or `?action=attach` (create).
+### Prompt-gen + propose/accept pattern (mirror target)
+- `src/utils/researchPrompt.js` (`buildResearchPrompt`/`injectVariables`/`fetchResearchTemplate`; plain `fetch` for `/prompts/*.md`). `ExtractionPromptModal.jsx`, `ImportOntologyModal.jsx` (paste JSON → `validateImportData` → preview w/ confidence pills → import on explicit confirm).
+- Server split: `?action=ai-extract-ontology` (GET, read-only, `parseExtractionJson`) vs `?action=import-ontology-extraction` (POST, confirmed writer). NOT reused here (no backend change) but the client-parse pattern is.
 
-### Backend save handlers (in `api/prospects.js`) — NOT to be changed
-- `?action=attach` (:4255–4300): INSERT into `prospect_attachments`; on `research_brief`, auto-advances
-  `prospect_status` to 'Outreach Ready' if in (Identified/Prioritized/Research Complete) + logs transition. No ontology.
-- `?action=update-attachment` (:4226–4252): UPDATE content/title only. Explicit comment: do NOT auto-advance status. No ontology.
-- `?action=delete-attachment` (:3755–3767): DELETE row only. No ontology.
+### ⚠️ KEY CONSTRAINT — Together.ai has NO web browsing (verified 3 ways)
+Server-side agentic "where are they now" is impossible without fabricating → dangerous for people data. Baseline = external-Claude-with-web-search prompt-paste. Agentic option noted-and-rejected.
 
-### ⚠️ CRITICAL — the task's extraction premise is INACCURATE
-> "Saving a research brief triggers Layer-2 ontology extraction..."
+### Confidence vocabulary (reuse — spec-directed)
+- Ontology `confidence`: **`Confirmed` | `Likely` | `Inferred`** (green/yellow/gray pills, `ImportOntologyModal.jsx:19`). Reuse per-finding.
+- Dedupe MATCH confidence: reuse `src/utils/fdaMatch.js` `scoreFdaCandidate` (`strong|possible|weak`, `normalizeCompanyName`).
 
-**It does not.** Layer-2 extraction is **100% manual**: user copies an extraction prompt
-(`ExtractionPromptModal`) or clicks "Extract with AI" (`ImportOntologyModal` → read-only
-`?action=ai-extract-ontology`), then **manually confirms an import** → `?action=import-ontology-extraction`
-(the ONLY Layer-2 writer). Brief attach/update/delete perform **zero** ontology writes; there is no FK
-from ontology tables to `prospect_attachments`. Traced all 6 `rebuildOntology*` call sites — none is the brief path.
-
-**Consequences for this task:**
-- Re-saving a brief **cannot** duplicate/orphan ontology edges (save is a no-op on the ontology). The
-  "idempotent re-extraction" guardrail is satisfied trivially by NOT touching the save/extraction path.
-- My feature only **generates prompt text** (upstream of even writing a brief) → zero ontology interaction.
-- Pre-existing latent issue (out of scope): stale Layer-2 edges are never pruned across brief revisions.
-  Flagged as an open question; NOT fixing it here.
+### Enums / stop-and-confirm
+- `category` free-text, no DB CHECK. Novel category → buckets to `'Other'` (`getParentCategory`, `src/utils/categoryGroups.js`) → **stop-and-confirm trigger**. Safe default: accepted companies insert with `category` NULL.
+- Function count 10/12; add `?action=` arms to `api/prospects.js` if ever needed (not needed here); `requireAuth` file-guard `:1448` covers new actions.
 
 ---
 
-## PROPOSED PLAN (files to touch)
-
-1. **NEW `src/utils/researchPrompt.js`** — extract the single generator so it's reused, not reinvented:
-   - `fetchResearchTemplate()` (moves the fetch + module cache)
-   - `injectVariables(template, prospect)` (moved verbatim)
-   - `buildResearchPrompt(prospect, { mode = 'clean', existingBrief = null })`:
-     - `clean` → `injectVariables(template, prospect)` (byte-identical to today's output)
-     - `refresh` → base prompt + an "UPDATE mode" directive + the prior brief appended for reference
-2. **EDIT `ResearchPromptModal.jsx`** — call `buildResearchPrompt(prospect,{mode:'clean'})` (single source of truth). Output identical → no regression. *(Optionally make its field editable too — see Decision 3.)*
-3. **EDIT `AttachResearchModal.jsx`** (edit mode only) — add a collapsible "Regenerate research prompt"
-   section with two buttons (Refresh / Clean-slate) + an **editable `<textarea>`** (separate from the
-   brief-content textarea) + a Copy button. Uses `buildResearchPrompt`.
-4. **NO** changes to: backend, DB, `deep-research-template.md`, ontology, ProspectDetail data plumbing
-   (`AttachResearchModal` already receives the full `prospect` — confirm at implementation).
-5. **CLAUDE.md** — document the reusable generator + the manual-extraction clarification.
-
-## OPEN DECISIONS (checking in before implementing)
-1. **Extraction scope** — leave the save/extraction path untouched (recommended), or also address stale-edge pruning (bigger, riskier)?
-2. **UX placement** — inline collapsible section in the Edit Brief modal (recommended, no new modal stacking) vs. a separate stacked prompt modal?
-3. **Existing modal** — also make the pre-brief "Generate Research Prompt" modal editable for consistency, or leave it read-only?
-4. Button labels + "what's new since last brief" phrasing — proposing defaults; will refine in `implementation-notes.html`.
+## PLAN (baseline — frontend-only)
+1. **NEW template** `public/prompts/contact-refresh-template.md` — instructs external Claude (**web search ON**) to find "where are they now" and emit fenced-JSON `findings[]`, each with `type`, `certainty` (Confirmed/Likely/Inferred), `sources[]`, `rationale`, proposed data. Anti-fabrication rule.
+2. **NEW util** `src/utils/contactRefreshPrompt.js` — `buildContactRefreshPrompt(contact, prospect)` (inject contact + company-on-file) + `parseContactFindings(text)` (fence-strip + JSON.parse) + `validateContactFindings(...)`.
+3. **NEW modal** `src/components/prospects/contacts/ContactRefreshModal.jsx` (z-[60]) — steps: **Prompt** (editable textarea, copy) → **Paste** (JSON) → **Review** (per-finding cards: certainty pill, sources, rationale, proposed data, dedupe warnings, Accept/Reject).
+4. **ContactsSection.jsx** — per-contact `RefreshCw` button in hover cluster; `onRefreshContact(contact)` prop; `refreshSignal` prop to re-fetch after accept.
+5. **ProspectDetail.jsx** — `refreshingContact` state, render modal, add to `anySubModalOpen` Escape guard, wire post-accept refresh (`fetchActivityLog` + contacts re-fetch + optional prospect-list refresh).
+6. **Accept dispatch:** contact_update → PATCH `?action=contacts`; new_contact → POST `?action=contacts`; new_company → POST `/api/prospects` (Layer-1); moved_on → append dated/sourced note to existing contact (never delete). Linked findings create company→contact in order.
+7. **Dedupe:** review fetches company list, `fdaMatch` surfaces likely matches; exact normalized match requires explicit "create anyway"; contact dedupe by email/name within target.
+8. **CLAUDE.md** — contacts model, Layer-1 path, prompt/propose pattern, no-web-browsing note.
 
 ## GUARDRAILS CHECKLIST
-- [x] Idempotent re-extraction — N/A confirmed (save path writes 0 ontology rows; no FK to attachments). Extraction untouched.
-- [x] Reuse, don't reinvent — ONE generator `buildResearchPrompt` in `src/utils/researchPrompt.js`, imported by both modals.
-- [x] Editable output preserved — regenerate output is an editable `<textarea>`; existing modal also upgraded to editable.
-- [x] No enum/category changes.
-- [x] Import boundaries — client util only; no cross-module server-action imports; no `api/` changes.
-- [x] Verify both paths: (a) both modes generate correct prompts (harness + real prospect), (b) save endpoints + brief textarea untouched, (c) ontology decoupled (0 attachment refs; handlers have no ontology SQL).
+- [x] No auto-mutation — propose/parse writes nothing; each Accept is an explicit call to a tested endpoint. Structural, not UI-only.
+- [x] Certainty surfaced — `Confirmed/Likely/Inferred` pills + `sources[]` per finding; "no source cited" flagged red.
+- [x] Dedupe before insert — `fdaMatch.normalizeCompanyName` surfaces matches (verified vs live 925-company set); "link to existing" gate; contact dedupe by email/name.
+- [x] New companies via Layer-1 — POST `/api/prospects` only (auto-derives Company node).
+- [x] No silent enum/category change — category NEVER sent from research; suggestion → notes; inserted NULL.
+- [x] Import boundaries — prospects-module endpoints only; no cross-module imports; no `api/` changes.
+- [x] Verify: build + logic harness (13/13) + dedupe (3/3) on real data. UI click-through accept = Kyle's preview (no local server here).
 
 ## VERIFICATION PLAN
-- `npm run build` PASS; desktop layout invariant.
-- Clean-mode output **byte-identical** to pre-refactor (diff generated strings).
-- Generation correctness for both modes against a real prospect (Node harness using DATABASE_URL).
-- Re-save safety: code inspection shows attach/update/delete handlers untouched; DB query shows a sample
-  prospect's Layer-2 edge count stable (demonstrates decoupling).
+- `npm run build`; desktop invariant.
+- Prompt generates with a real contact (all `{{vars}}` resolve).
+- Findings JSON parses → proposals render with certainty + sources; dedupe surfaces a known duplicate.
+- Accept: update contact (PATCH), add contact (POST), create company (POST /api/prospects) → confirm new Company ontology node auto-derives (query `ontology_entities` for new id); reject leaves everything untouched.
+- Confirm no duplicate rows / no orphaned ontology edges after the run.
