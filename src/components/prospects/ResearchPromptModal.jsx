@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react'
-
-let templateCache = null
+import { buildResearchPrompt } from '../../utils/researchPrompt'
 
 export default function ResearchPromptModal({ prospect, onClose }) {
   const [prompt, setPrompt] = useState('')
@@ -9,34 +8,22 @@ export default function ResearchPromptModal({ prospect, onClose }) {
   const [error, setError] = useState(null)
 
   useEffect(() => {
+    let cancelled = false
     async function loadTemplate() {
       try {
-        if (templateCache) {
-          setPrompt(injectVariables(templateCache, prospect))
-          setLoading(false)
-          return
-        }
-        const res = await fetch('/prompts/deep-research-template.md')
-        if (!res.ok) throw new Error('Failed to load template')
-        const text = await res.text()
-        templateCache = text
-        setPrompt(injectVariables(text, prospect))
+        const text = await buildResearchPrompt(prospect, { mode: 'clean' })
+        if (!cancelled) setPrompt(text)
       } catch (err) {
-        setError(err.message)
+        if (!cancelled) setError(err.message)
       } finally {
-        setLoading(false)
+        if (!cancelled) setLoading(false)
       }
     }
     loadTemplate()
+    return () => {
+      cancelled = true
+    }
   }, [prospect])
-
-  function injectVariables(template, p) {
-    return template.replace(/\{\{(\w+)\}\}/g, (match, key) => {
-      const val = p[key]
-      if (val === null || val === undefined || val === '') return 'N/A'
-      return String(val)
-    })
-  }
 
   async function handleCopy() {
     try {
@@ -79,27 +66,33 @@ export default function ResearchPromptModal({ prospect, onClose }) {
           ) : error ? (
             <div className="text-center py-8 text-red-500">{error}</div>
           ) : (
-            <pre className="whitespace-pre-wrap font-mono text-sm text-gray-800 bg-gray-50 rounded-lg p-4 border border-gray-200 leading-relaxed">
-              {prompt}
-            </pre>
+            <textarea
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              spellCheck={false}
+              className="w-full h-full min-h-[360px] whitespace-pre-wrap font-mono text-sm text-gray-800 bg-gray-50 rounded-lg p-4 border border-gray-200 leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#041E42]/20 resize-none"
+            />
           )}
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-3 px-5 py-4 border-t border-gray-200">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 text-sm font-medium text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
-          >
-            Close
-          </button>
-          <button
-            onClick={handleCopy}
-            disabled={loading || !!error}
-            className="px-4 py-2 text-sm font-medium text-white bg-[#041E42] rounded-lg hover:bg-[#041E42]/90 disabled:opacity-50 min-w-[140px]"
-          >
-            {copied ? 'Copied!' : 'Copy to Clipboard'}
-          </button>
+        <div className="flex items-center justify-between px-5 py-4 border-t border-gray-200">
+          <p className="text-xs text-gray-400">Editable — tweak the prompt before copying.</p>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={onClose}
+              className="px-4 py-2 text-sm font-medium text-gray-600 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+            >
+              Close
+            </button>
+            <button
+              onClick={handleCopy}
+              disabled={loading || !!error}
+              className="px-4 py-2 text-sm font-medium text-white bg-[#041E42] rounded-lg hover:bg-[#041E42]/90 disabled:opacity-50 min-w-[140px]"
+            >
+              {copied ? 'Copied!' : 'Copy to Clipboard'}
+            </button>
+          </div>
         </div>
       </div>
     </div>

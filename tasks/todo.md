@@ -1,76 +1,102 @@
-# Task: Phase 1 — read-only reasoning assistant (`POST ?action=assistant`)
+# Task: Research Brief Prompt Regeneration (persist / regenerate from Edit Brief modal)
 
-**Branch:** `claude/loving-allen-ubj6j4`
-**Type:** Backend (Prompt 1). UI (Prompt 2) is gated behind live verification.
-**Goal:** Add one `POST ?action=assistant` arm to `api/prospects.js` running an Anthropic
-Messages API tool-use loop over five **read-only** tools that wrap existing endpoints.
-No new files, no schema changes, no DB writes, no SDK (plain `fetch`).
+**Branch:** `claude/research-brief-prompt-regen-96sgr2`
+**Type:** Frontend-only (prompt generation is 100% client-side). No backend, no schema, no template edits.
+**Status:** COMPLETE — implemented + verified (build, byte-identity, real-prospect, ontology decoupling); docs updated. Check-in answers: leave extraction untouched · inline in modal · make both editable.
 
-## Contract (must match Prompt 2)
-- `POST /api/prospects?action=assistant`, Bearer auth (file-level `requireAuth`).
-- Body `{ messages:[{role,content}], prospectId|null }`.
-- 200 `{ answer, toolsUsed[] }`; 400 malformed; 401 auth; 500 safe message (never leak key/stack).
+## Goal
+Add the ability to regenerate the research-brief prompt at any time from inside the existing
+**Edit Brief** modal, in two modes, with the output landing in an **editable** field before copy:
+1. **Refresh / Update** — regenerate seeded with the existing brief, so a re-run looks for what's
+   *new or changed* since the last brief.
+2. **Re-run / Clean slate** — regenerate from the company's structured fields only, ignoring the
+   prior brief, so it can be hand-edited (e.g. "this site is part of a larger enterprise").
 
-## Checklist
-- [x] Plan mode + grounding subagents (verbatim SELECTs, POST insertion point, auth, env)
-- [x] Consult `claude-api` skill for Messages API tool-use contract (`x-api-key`, `anthropic-version`, stop_reason)
-- [x] Module-scope block (constants, `ASSISTANT_SYSTEM`, `ASSISTANT_TOOLS`, 5 SELECT-only executors, dispatcher)
-- [x] New `if (action === 'assistant')` arm in POST block (after `rebuild-ontology-layer1`, before final 405)
-- [x] Body validation → 400; prospect-context line when `prospectId` set
-- [x] Tool-use loop: fetch `/v1/messages`, MAX_TURNS=8, max_tokens=2048, token-bounded tool_results, `toolsUsed`
-- [x] Zero INSERT/UPDATE/DELETE anywhere in the path; all awaited before `res.json()`
-- [x] `node --check api/prospects.js` (syntax) + `npm run build` — both PASS
-- [x] Read-only SQL smoke test of all 5 executors against `DATABASE_URL` — all PASS (real data, all columns resolve)
-- [x] `implementation-notes.html` (design decisions / deviations / tradeoffs / open questions)
-- [x] Update `CLAUDE.md` (assistant arm, `ANTHROPIC_API_KEY`, plain-`fetch` Anthropic pattern)
-- [x] Commit + push to `claude/loving-allen-ubj6j4`
-- [x] **Pivot:** switch LLM provider Anthropic → Together.ai (OpenAI-compatible), model `deepseek-ai/DeepSeek-V3`, env `TOGETHER_AI_API` — `node --check` PASS, commit + push
-- [x] **(Kyle)** Add `TOGETHER_AI_API` to Vercel Preview (done — confirmed in dashboard)
-- [x] Prompt 1 merged into `main` (PR #136).
+---
 
-## Prompt 2 — UI chat panel (branch `claude/assistant-ui-panel`, separate PR)
-- [x] `src/components/prospects/AssistantModal.jsx` — `z-[60]` sub-modal (ExportJsonModal family); message list, textarea (Enter to send / Shift+Enter newline), suggested starters, `ReportMarkdownRenderer` answers, `toolsUsed` tags, thinking indicator, error + Retry, read-only framing.
-- [x] ProspectDetail wiring — "Ask AI" button (`Sparkles`) in header cluster; `showAssistantModal` state added to `anySubModalOpen` Escape guard + deps; modal rendered alongside ExportJsonModal.
-- [x] Contract verified against merged backend: sends `{ messages:[{role,content}], prospectId }` via `authFetch`; reads `{ answer, toolsUsed }` / `{ error }`. Backend reads `body.prospectId` (camelCase) — matches.
-- [x] `npm run build` PASS. Update CLAUDE.md UI line.
-- [x] Commit + push `claude/assistant-ui-panel`.
-- [x] Prompt 2 (UI) merged into `main` (PR #137). UI confirmed good.
+## RECON FINDINGS (verified against working tree)
 
-## Bug fix — assistant 500 "temporarily unavailable" (branch `claude/fix-assistant-model`, PR #__)
-- [x] **Root cause:** `ASSISTANT_MODEL = 'deepseek-ai/DeepSeek-V3'` is a stale Together model id (Together serves DeepSeek V3 as `deepseek-ai/DeepSeek-V3-0324` now). Unknown model id → Together 4xx → `!r.ok` (`callModel`, ~3573) → `err.isLlm` → catch returns 500 "The assistant is temporarily unavailable." (Confirmed model strings via web search; couldn't reproduce live — sandbox egress still blocks `api.together.xyz` this session.)
-- [x] **Fix:** switch to `meta-llama/Llama-3.3-70B-Instruct-Turbo` — current, tool-calling-capable, **stable id** (date-stamped DeepSeek ids rotate and re-break). One constant (`api/prospects.js:865`).
-- [x] **Ripple/regression:** `ASSISTANT_MODEL` used only at `:3559` (model-agnostic payload). Tool schemas, the turn loop, `tool_calls`/`finish_reason` parsing, `tool_choice`, `toolsUsed` — all standard OpenAI tool-calling, identical across models → no plumbing change. No `src/` refs (UI calls the endpoint, model-blind). CLAUDE.md model line updated. `node --check` + `npm run build` PASS.
-- [x] **Verified working** — assistant calls tools and answers (PR #138 merged).
+### Prompt generation (the function to reuse)
+- **`src/components/prospects/ResearchPromptModal.jsx`** — the ONLY prompt generator + its sole entry point.
+  - Template fetched at line ~19: `fetch('/prompts/deep-research-template.md')`, cached in a module-level `templateCache`.
+  - `injectVariables(template, p)` (lines ~33–39): regex `template.replace(/\{\{(\w+)\}\}/g, (m,key) => p[key] ?? 'N/A')`.
+    **Identity map** — every `{{var}}` == a `prospect_companies` column name. No mapping object to extend.
+  - **Output is READ-ONLY** — renders in a `<pre>` (lines ~82–84); footer is only Close + Copy to Clipboard.
+    (The task assumed it was editable; it is not. New feature must add an editable `<textarea>`.)
+  - The template has **no `{{brief_content}}` slot** — the research prompt never sees brief text.
+    "Seeded with existing brief" must be composed *around* the base prompt, not via a template var.
+- Launched from `ProspectDetail.jsx:790` ("Generate Research Prompt" button → `setShowPromptModal(true)`).
 
-## UX clarity pass (branch `claude/assistant-ux-clarity`, PR #__)
-Kyle's feedback on the working assistant: (1) the `find_similar_prospects` chip with the wrench icon is jargon and *looks* clickable but isn't; (2) an answer trailed off with "I will retrieve their prospect records" and stopped.
-- [x] **Tool tags → plain English, clearly non-interactive.** `AssistantModal.jsx`: `TOOL_LABELS`/`TOOL_TIPS` maps (e.g. `find_similar_prospects` → "Similar companies"), caption changed to "Based on:" with a `Search` icon (was a bare wrench), tags now muted `cursor-default` pills with hover tooltips — read as a data-source footnote, not buttons. (No onClick existed; the bordered/mono styling just implied one.)
-- [x] **Self-contained answers.** System prompt (`api/prospects.js`): added a rule that the reply IS the finished answer — never end by saying it "will" look something up; call the tool now (runs automatically) or finish. Also tightened the compare instruction (find_similar → get_prospect → then write).
-- [x] `node --check` + `npm run build` PASS.
-- [x] Merged (PR #139). Tags clear + answers self-contained — confirmed.
+### Button-swap logic
+- **`ProspectDetail.jsx:352`** — `const researchBrief = attachments.find(a => a.attachment_type === 'research_brief')`.
+- **`ProspectDetail.jsx:770–804`** — ternary on `researchBrief`:
+  - brief present → renders `<ResearchBriefPanel>` (which contains the **"Edit Brief"** button, `ResearchBriefPanel.jsx:115–125`, fires `onEdit` → `setEditingBrief(researchBrief)` at `:777`).
+  - no brief → shows "Generate Research Prompt" + "Attach Research Brief" buttons.
 
-## Bug fix — get_prospect "tool not functioning" (branch `claude/fix-get-prospect-param`, PR #__)
-Compare question: find_similar worked but get_prospect kept "erroring" (consistent across 3 tries).
-- [x] **Root cause:** tool param-name inconsistency. `find_similar_prospects` takes `prospect_id`; `get_prospect`/`get_research_brief` took `id`. The model carries `prospect_id` over → `get_prospect({prospect_id})` → executor read only `input.id` (undefined) → `NaN` → returns `{ error: 'A numeric prospect id is required.' }`, which the model relays as "tool not functioning." NOT a SQL error — verified all 6 get_prospect sub-queries run clean against the live DB for ids 1/3/6/7/10/926 (DB reachable from sandbox; Together is not). Earlier smoke test only validated replicated copies, so the shipped mismatch slipped through.
-- [x] **Fix:** standardize all id-taking tools on `prospect_id` (schemas for get_prospect + get_research_brief), and read `input.prospect_id ?? input.id` in all three id-taking executors (get_prospect, get_research_brief, find_similar) — defensive against either name.
-- [x] **Ripple:** search_prospects (filter params) and query_ontology (capability arrays) take no id → untouched. Loop/dispatcher pass args through unchanged. `node --check` + `npm run build` PASS. CLAUDE.md param-convention note added.
-- [x] **Verified working** — compare question now pulls each company's details and gives a real grounded comparison (Kyle's screenshot).
-- [x] **Terminology fix (folded into this PR per Kyle):** the question/answer said "pipeline," but the assistant only reads prospects (no `opportunities` access). Confirmed via code (5 executors read `prospect_companies`/ontology/`prospect_attachments`, never `opportunities`). De-"pipeline"d the suggested prompt, empty-state copy, and `find_similar_prospects` description; added a system-prompt rule to treat "pipeline" as the prospect list and never call results "in the pipeline." Kyle chose to keep it prospect-scoped (vs. adding a live-Pipeline tool). CLAUDE.md scope note added. `npm run build` PASS.
+### Edit Brief modal (where the two buttons go)
+- **`src/components/prospects/AttachResearchModal.jsx`** (139 lines) — handles BOTH create + edit.
+  - Props: `{ prospect, onClose, onSaved, existingAttachment = null }`; `const isEditing = !!existingAttachment` (:7).
+  - Rendered edit-mode at `ProspectDetail.jsx:1208–1218` (`existingAttachment={editingBrief}`).
+  - Layout: header (:60–71) → Edit/Preview toggle row (:73–88) → body textarea/preview (:90–108) → footer button cluster (:110–134, `Cancel` + `Update/Save`).
+  - Save: `handleSave()` (:13–55) POSTs to `?action=update-attachment` (edit) or `?action=attach` (create).
 
-## AI roadmap + Phases 1–4 (branch `claude/ai-integration-roadmap`, one bundled PR)
-Per Kyle: bundle the roadmap with Phase 1, then execute Phases 2–4 with the same cadence/caution. All in one branch (phases share code → separate branches would conflict), one commit per phase. **LLM behavior is preview-tested by Kyle (Together egress blocked in sandbox); everything else verified here (build, node --check, live-DB SQL smoke, adversarial subagent review).**
-- [x] **Roadmap** `docs/ai-integration-roadmap.md` + **Phase 1 ripple/spec** `docs/ai-phase1-spec.md`.
-- [x] **Phase 1 — whole-app analyst (L0):** `search_pipeline` / `get_opportunity` / `get_state_report` tools; system prompt reads prospects + pipeline + state reports (kept distinct); global header "Ask AI" (AssistantModal global mode). Gateway extraction DEFERRED (documented). Smoke-tested all 3 tool queries. (commit `4583221`)
-- [x] **Phase 2 — drafting (L1):** `mode:'draft'` → `ASSISTANT_DRAFT_GUIDANCE`; "Draft" buttons in ProspectDetail (outreach) + OpportunityDetail (stakeholder note, routed by project type); AssistantModal auto-send seed + per-message Copy; copy-to-clipboard only (no send). (commit `2f4ae3a`)
-- [x] **Phase 3 — proactive triage (L0/L1):** CallSheet "Prep" (per-call talking points) + "Brief my day" (global priorities); both inherit into Today view. In-email digest narration DEFERRED (cron ~10s budget; same value on-demand via Brief my day). (commit `3507c83`)
-- [x] **Phase 4a — server-side ontology extraction (L1):** read-only `?action=ai-extract-ontology` (Together once, 9.5s abort, robust JSON parse, type-validated) → "Extract with AI" in ImportOntologyModal feeds the existing validate→preview→import (write path unchanged). 4b (AI editing canonical fields) DEFERRED. (commit `2891e8b`)
-- [x] **Adversarial review** (2 parallel subagents over the full diff: backend + frontend) — **zero correctness findings to fix.** Backend confirmed scope/TDZ, `$N` param alignment (no injection), extract-arm guards + AbortController finally + no key/stack leak, `parseExtractionJson` unit-tested, no chat-path regression, function count 10. Frontend confirmed imports, auto-send hoisting + StrictMode guard, optional-prop back-compat, CallSheet fragment balance + no double-modal, no hook/crash risks. Two pre-existing non-bug notes (unused `prospectId` param in `validateImportData`, index keys on append-only list) — left as-is.
-- [ ] **(Kyle) Preview-test the live LLM:** global Ask AI (pipeline Qs), Draft buttons, Brief my day / Prep, Extract with AI. Add `TOGETHER_AI_API` to Production env if promoting past Preview.
+### Backend save handlers (in `api/prospects.js`) — NOT to be changed
+- `?action=attach` (:4255–4300): INSERT into `prospect_attachments`; on `research_brief`, auto-advances
+  `prospect_status` to 'Outreach Ready' if in (Identified/Prioritized/Research Complete) + logs transition. No ontology.
+- `?action=update-attachment` (:4226–4252): UPDATE content/title only. Explicit comment: do NOT auto-advance status. No ontology.
+- `?action=delete-attachment` (:3755–3767): DELETE row only. No ontology.
 
-## Notes / gotchas (from recon)
-- Auth already enforced at `api/prospects.js:861-864` for every non-digest action → no extra auth code.
-- List arm uses `sql.query(text, params)` with `$N` placeholders for dynamic WHERE; tagged-template for fixed shape.
-- `ontology-neighborhood` takes an entity_id (not prospect_id) → NOT wired as a tool; use `ontology-similar`.
-- `add-activity` auto-overwrites `suggested_next_step` — irrelevant here (no writes in Phase 1).
-- Provider is Together.ai (OpenAI-compatible chat completions), model `meta-llama/Llama-3.3-70B-Instruct-Turbo` (was DeepSeek-V3 — stale id, see bug-fix section), env `TOGETHER_AI_API`. Plumbing: system = first message, tools = `{type:'function',...}`, tool calls on `choices[0].message.tool_calls`, results = `{role:'tool',...}`. The five SQL executors are unchanged (provider-agnostic).
-- `TOGETHER_AI_API` not in this build env (live loop runs on the preview only); DATABASE_URL set (smoke-tested the SELECTs).
+### ⚠️ CRITICAL — the task's extraction premise is INACCURATE
+> "Saving a research brief triggers Layer-2 ontology extraction..."
+
+**It does not.** Layer-2 extraction is **100% manual**: user copies an extraction prompt
+(`ExtractionPromptModal`) or clicks "Extract with AI" (`ImportOntologyModal` → read-only
+`?action=ai-extract-ontology`), then **manually confirms an import** → `?action=import-ontology-extraction`
+(the ONLY Layer-2 writer). Brief attach/update/delete perform **zero** ontology writes; there is no FK
+from ontology tables to `prospect_attachments`. Traced all 6 `rebuildOntology*` call sites — none is the brief path.
+
+**Consequences for this task:**
+- Re-saving a brief **cannot** duplicate/orphan ontology edges (save is a no-op on the ontology). The
+  "idempotent re-extraction" guardrail is satisfied trivially by NOT touching the save/extraction path.
+- My feature only **generates prompt text** (upstream of even writing a brief) → zero ontology interaction.
+- Pre-existing latent issue (out of scope): stale Layer-2 edges are never pruned across brief revisions.
+  Flagged as an open question; NOT fixing it here.
+
+---
+
+## PROPOSED PLAN (files to touch)
+
+1. **NEW `src/utils/researchPrompt.js`** — extract the single generator so it's reused, not reinvented:
+   - `fetchResearchTemplate()` (moves the fetch + module cache)
+   - `injectVariables(template, prospect)` (moved verbatim)
+   - `buildResearchPrompt(prospect, { mode = 'clean', existingBrief = null })`:
+     - `clean` → `injectVariables(template, prospect)` (byte-identical to today's output)
+     - `refresh` → base prompt + an "UPDATE mode" directive + the prior brief appended for reference
+2. **EDIT `ResearchPromptModal.jsx`** — call `buildResearchPrompt(prospect,{mode:'clean'})` (single source of truth). Output identical → no regression. *(Optionally make its field editable too — see Decision 3.)*
+3. **EDIT `AttachResearchModal.jsx`** (edit mode only) — add a collapsible "Regenerate research prompt"
+   section with two buttons (Refresh / Clean-slate) + an **editable `<textarea>`** (separate from the
+   brief-content textarea) + a Copy button. Uses `buildResearchPrompt`.
+4. **NO** changes to: backend, DB, `deep-research-template.md`, ontology, ProspectDetail data plumbing
+   (`AttachResearchModal` already receives the full `prospect` — confirm at implementation).
+5. **CLAUDE.md** — document the reusable generator + the manual-extraction clarification.
+
+## OPEN DECISIONS (checking in before implementing)
+1. **Extraction scope** — leave the save/extraction path untouched (recommended), or also address stale-edge pruning (bigger, riskier)?
+2. **UX placement** — inline collapsible section in the Edit Brief modal (recommended, no new modal stacking) vs. a separate stacked prompt modal?
+3. **Existing modal** — also make the pre-brief "Generate Research Prompt" modal editable for consistency, or leave it read-only?
+4. Button labels + "what's new since last brief" phrasing — proposing defaults; will refine in `implementation-notes.html`.
+
+## GUARDRAILS CHECKLIST
+- [x] Idempotent re-extraction — N/A confirmed (save path writes 0 ontology rows; no FK to attachments). Extraction untouched.
+- [x] Reuse, don't reinvent — ONE generator `buildResearchPrompt` in `src/utils/researchPrompt.js`, imported by both modals.
+- [x] Editable output preserved — regenerate output is an editable `<textarea>`; existing modal also upgraded to editable.
+- [x] No enum/category changes.
+- [x] Import boundaries — client util only; no cross-module server-action imports; no `api/` changes.
+- [x] Verify both paths: (a) both modes generate correct prompts (harness + real prospect), (b) save endpoints + brief textarea untouched, (c) ontology decoupled (0 attachment refs; handlers have no ontology SQL).
+
+## VERIFICATION PLAN
+- `npm run build` PASS; desktop layout invariant.
+- Clean-mode output **byte-identical** to pre-refactor (diff generated strings).
+- Generation correctness for both modes against a real prospect (Node harness using DATABASE_URL).
+- Re-save safety: code inspection shows attach/update/delete handlers untouched; DB query shows a sample
+  prospect's Layer-2 edge count stable (demonstrates decoupling).
