@@ -1,0 +1,59 @@
+name: Database Backup
+
+# Daily logical backup of the Neon (PostgreSQL 17) database.
+#
+# Runs pg_dump against DATABASE_URL and stores the compressed dump as a
+# private GitHub Actions artifact (90-day rolling retention, the Free-plan
+# max). Restorable anywhere via pg_restore.
+#
+# Setup: add a repo secret named DATABASE_URL
+#   Settings -> Secrets and variables -> Actions -> New repository secret
+#   value = the Neon pooled connection string (same one used in Vercel)
+#
+# NOTE: dumps contain contact PII. They live only in private artifacts —
+# never commit a dump into the repo.
+#
+# GOTCHA: GitHub disables scheduled workflows after 60 days of no repo
+# activity (private repos). Use the "Run workflow" button (workflow_dispatch)
+# to re-trigger / verify manually if the schedule ever goes quiet.
+
+on:
+  schedule:
+    - cron: '17 7 * * *'      # daily 07:17 UTC (~3:17 AM ET); off-the-hour avoids runner congestion
+  workflow_dispatch: {}         # manual "Run workflow" button
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      # The runner ships an older client; Neon is PG 17 and its connection
+      # string sets channel_binding=require, which pre-17 clients reject.
+      - name: Install PostgreSQL 17 client
+        run: |
+          sudo sh -c 'echo "deb https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/pgdg.gpg
+          sudo apt-get update && sudo apt-get install -y postgresql-client-17
+
+      - name: Dump database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::DATABASE_URL secret is not set. Add it in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          STAMP=$(date -u +%Y-%m-%dT%H-%M-%SZ)
+          # -Fc: custom compressed format (smaller, selective restore)
+          # --no-owner/--no-privileges: restores cleanly into a fresh Neon branch
+          /usr/lib/postgresql/17/bin/pg_dump "$DATABASE_URL" \
+            --no-owner --no-privileges -Fc -f "backup-$STAMP.dump"
+          ls -lh "backup-$STAMP.dump"
+          echo "STAMP=$STAMP" >> "$GITHUB_ENV"
+
+      - name: Upload backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-backup-${{ env.STAMP }}
+          path: backup-*.dump
+          retention-days: 90
+          if-no-files-found: error
