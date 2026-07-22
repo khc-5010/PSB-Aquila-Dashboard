@@ -941,6 +941,16 @@ ALTER TABLE users ADD COLUMN digest_preferences JSONB DEFAULT '{"overdue": true,
 ```
 (Historical — already run. The `overdue` / `due_soon` keys are now unused; the live default still includes them, but no follow-up migration is needed since the digest ignores them.)
 
+## Digital Brett Skill (`.claude/skills/digital-brett/`)
+
+**"Digital Brett 2.0"** — Brett Hyder's prospect-identification judgment packaged as a repo skill, invocable as `/digital-brett` from any Claude session with this repo attached (Claude Code, Claude Desktop/Cloud Routines). It is deliberately **NOT integrated into the application** — no UI, no API arm, no serverless function. It exists so non-plastics-literate team members (Kyle) can get Brett-grade reads on prospects.
+
+- **Files:** `SKILL.md` (modes + procedure), `references/brett-brain.md` (the canon knowledge base — Brett's signal weights, equivalence rulings, tiering, exclusions, sequencing; append new Brett rulings here), `references/schema-map.md` (brain-concept → live-schema wiring, read-only query cookbook, live-data discrepancy flags).
+- **Modes:** `read` (full Brett read of one company), `vet` (net-new candidate), `rank` (order a scope), `first-yes` (best first pitch vs highest score), `sweep` (unattended Routine scan: new/changed rows, PE window transitions, dropped balls, staleness), `teach` (explain a ruling).
+- **Hard boundaries:** SELECT-only against Neon (never writes, never touches `updated_at`); never sends outreach or email (drafts for human review only); flags brain §13 open questions + schema-map §6 discrepancies for Brett instead of guessing.
+- **Distinct from the in-app assistant** (`?action=assistant`, Together.ai): the skill runs in a Claude session with full repo + DB access and carries Brett's judgment layer; the in-app assistant is the lightweight embedded Q&A. They do not share code.
+- The Brett read is a **structured signal list**, not a number — it never overwrites `priority_score` (which belongs to the app rubric in `src/utils/priorityScore.js`).
+
 ## Keeping This File Current
 
 This file is only useful if it stays accurate. Maintain it actively:
