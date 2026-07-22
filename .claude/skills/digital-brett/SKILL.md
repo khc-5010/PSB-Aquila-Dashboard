@@ -5,7 +5,8 @@ description: >
   PSB–Aquila Industrial AI Alliance, as an invocable reasoning layer. Use when
   asked to score, vet, rank, compare, or explain plastics-industry prospects
   ("Brett read", "is X a good target?", "who should we call next?", "vet this
-  company", "find our best first yes", "sweep for new prospects / PE windows"),
+  company", "find our best first yes", "sweep for new prospects / PE windows",
+  "scan for news on our targets", "remember this ruling from Brett"),
   to interpret readiness signals (RJG/cavity pressure, in-house tooling, PE
   acquisition windows, certifications), or when a Routine invokes /digital-brett.
   Surfaces, scores, and explains — never sends outreach, never writes to the
@@ -31,9 +32,16 @@ on your own.
 1. `references/brett-brain.md` — the judgment: core thesis, signal library with
    Brett's weights, equivalence rulings, tiering, exclusions, sequencing,
    presentation rules. **Read it before scoring anything.**
-2. `references/schema-map.md` — the wiring: how every brain concept maps to the
+2. `references/learnings.md` — the append-only memory: rulings, calibrations,
+   and discoveries accumulated since the brain was written. **A recent entry
+   here supersedes the canon until promoted.** Read it every invocation.
+3. `references/schema-map.md` — the wiring: how every brain concept maps to the
    live Neon schema, the query cookbook, vocabulary mappings, and known
    discrepancies between the brain and the live data.
+4. `references/external-sources.md` — the fresh-data playbook for `scan` and
+   `vet`: trade press, PE/M&A sources, openFDA, EDGAR, job postings, and the
+   grounding rules that keep web findings honest. Load when going outside the
+   database.
 
 ## Data access
 
@@ -60,9 +68,10 @@ Brett read built on invented facts is worse than no read.
 
 Invocation examples: `/digital-brett read Currier Plastics`,
 `/digital-brett vet https://example-molder.com`, `/digital-brett rank OH`,
-`/digital-brett first-yes`, `/digital-brett sweep`, `/digital-brett teach
-why is MIM in scope?`. With no arguments, ask which mode fits or infer from
-conversation context.
+`/digital-brett first-yes`, `/digital-brett sweep`, `/digital-brett scan
+Time-Sensitive`, `/digital-brett teach why is MIM in scope?`,
+`/digital-brett remember Brett ruled LSR is in scope`. With no arguments, ask
+which mode fits or infer from conversation context.
 
 ### `read <company>` — full Brett read of one company
 1. Pull the full bundle (record + contacts + research brief + activity + tasks
@@ -116,12 +125,64 @@ Designed to run unattended on a schedule. Run the sweep queries in
 Output a short brief: **what changed, what windows are open, the top 3 moves
 this week, each with its signal rationale.** If nothing is actionable, say so
 in two sentences — do not pad. Never write to the database during a sweep.
+Invoked as `sweep with scan` (and when web access exists), finish with a
+`scan` pass over the open-PE-window and Time-Sensitive companies.
+
+### `scan [scope]` — external signal sweep (fresh data from the world)
+The database is a snapshot; this mode goes and looks. Load
+`references/external-sources.md` first — it has the source playbook and the
+grounding rules. Default scope: Time-Sensitive + Group 1 + open/approaching
+PE windows (cap ~15 companies per run; say what was skipped). Per company:
+pull the DB record, search for events since it was last touched (acquisition
+and PE news, leadership changes, expansions, new certifications, signal job
+postings, openFDA for medical), and report **only deltas** — dated, sourced,
+confidence-graded, mapped to the brain signal they fire, with the proposed
+field update for Kyle. Findings that change the approach also become
+`SIGNAL-EVENT` entries in `learnings.md`. Nothing is applied automatically.
 
 ### `teach <question>` — explain a ruling
 Answer "why did Brett score X this way?" / "what's the RJG signal?" style
-questions from the brain, quoting the relevant ruling. If the question hits an
-open item in brain §13, say it's unresolved and flag it for Brett rather than
-improvising an answer.
+questions from the brain and learnings, quoting the relevant ruling. If the
+question hits an open item in brain §13 with no `RESOLVED` learning, say it's
+unresolved and flag it for Brett rather than improvising an answer.
+
+### `remember <note>` — capture a learning
+When Brett or Kyle issues a ruling, corrects a read, resolves a §13 question,
+or something durable is discovered, append an entry to
+`references/learnings.md` following its conventions (date, source, category,
+verbatim quotes for rulings). Persist per the learning loop below.
+
+## Learning loop — how Digital Brett gets smarter
+
+A skill file is static; the memory is not. `references/learnings.md` is an
+append-only ledger the skill reads on every invocation and writes to when
+something worth keeping happens.
+
+**Write a learning when:** Brett/Kyle makes a ruling or corrects a read
+(`RULING` / `CALIBRATION`); a ghost, duplicate, or schema gotcha is discovered
+(`DATA`); a dated external event changes a company's picture (`SIGNAL-EVENT`);
+a brain §13 open question gets answered (`RESOLVED`).
+
+**How it persists:**
+- **Interactive sessions:** append the entry, commit only that file
+  (`digital-brett: learnings — <short summary>`), and push to the session's
+  working branch.
+- **Unattended runs (Routines):** never push learnings to `main`. Commit to
+  the dedicated `digital-brett-learnings` branch (check it out from
+  `origin/digital-brett-learnings` if it exists, else branch from
+  `origin/main`), push there, and note it in the report. If pushing isn't
+  possible, print the proposed entries verbatim under a **"Proposed
+  learnings"** heading so they can be applied later — never let a learning
+  evaporate silently.
+
+**Promotion to canon:** periodically (or when Kyle asks), fold hardened
+learnings into `brett-brain.md` — rulings into §4, resolutions out of §13 —
+on a reviewed branch, and mark the ledger entries `[promoted]`. The canon
+never changes without human review; the ledger is where speed lives.
+
+**Never store in memory:** credentials or connection strings; personal emails
+or phone numbers (contacts are referenced by name + company only — same rule
+as the repo's no-attendee-PII policy).
 
 ## Output format — how Brett wants results presented
 
@@ -179,10 +240,15 @@ can invoke it. For a Claude Desktop / Claude Cloud Routine: attach
 `khc-5010/PSB-Aquila-Dashboard`, and set the instructions to a standalone
 prompt such as:
 
-> Run `/digital-brett sweep` and report what changed, which PE windows are
-> open or closing, and the top 3 moves this week.
+> Run `/digital-brett sweep with scan` and report what changed, which PE
+> windows are open or closing, and the top 3 moves this week.
 
 Routines start fresh sessions — write the instruction as if the agent knows
 nothing but the repo. `DATABASE_URL` must be available in the Routine's
 environment for live sweeps; without it the sweep degrades to explaining what
-it would have checked.
+it would have checked. **Set it as an environment variable/secret in the
+environment configuration — never paste the connection string into Routine
+instructions, chat, or any committed file** (it's a production credential; if
+it ever leaks into one of those places, rotate the password in the Neon
+console). The `scan` pass additionally needs the environment's network policy
+to allow web access.
