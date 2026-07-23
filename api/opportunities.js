@@ -93,6 +93,15 @@ const TEXT_CONVERSION_TARGETS = [
   { table: 'opportunities', column: 'outcome', default: null },
   { table: 'stage_transitions', column: 'from_stage', default: null },
   { table: 'stage_transitions', column: 'to_stage', default: null },
+  // The `owner` enum (values 'kyle'|'duane'|'steve', lowercase) still typed these
+  // two author columns. The app writes the authenticated user's display name
+  // ('Kyle'|'Duane'|'Steve'|'Brett'), none of which match the enum, so every
+  // INSERT raised "invalid input value for enum owner": a hard 500 on activity
+  // logging (Brett's "Failed to save activity") and a silent failure on the
+  // best-effort stage-transition log (starving funnel analytics). opportunities.owner
+  // was already TEXT — these two were missed in that pass. Same durable fix.
+  { table: 'activities', column: 'created_by', default: null },
+  { table: 'stage_transitions', column: 'transitioned_by', default: null },
 ]
 async function convertEnumColumnsToText(sql) {
   for (const { table, column, default: def } of TEXT_CONVERSION_TARGETS) {

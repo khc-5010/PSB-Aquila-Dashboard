@@ -198,6 +198,7 @@ Project type values: `'Pilot Project'`, `'Research Agreement'`, `'Senior Design'
 
 - **`activities`** - Activity log entries (per-opportunity, bidirectional/freeform comms log)
   - `id`, `opportunity_id` (FK), `activity_date`, `description`, `created_by`
+  - **`created_by` is now plain `TEXT`** (was the legacy `owner` Postgres ENUM — labels `'kyle'`/`'duane'`/`'steve'`, lowercase). The app writes the authenticated user's display name (`'Kyle'`/`'Brett'`/…), which no enum label matched, so every INSERT 500'd with `invalid input value for enum owner` — this was the "Failed to save activity" bug (broke Log Activity for all users; Brett wasn't even a label). `convertEnumColumnsToText()` in `api/opportunities.js` migrates it (and `stage_transitions.transitioned_by`) to TEXT on deploy; `scripts/convert-owner-enum-to-text.sql` does the same manually. Same enum-drift fix as `stage`/`project_type`/`outcome`.
 
 - **`contacts`** - Contact info per opportunity
   - Links stakeholders to specific opportunities
@@ -217,7 +218,7 @@ Project type values: `'Pilot Project'`, `'Research Agreement'`, `'Senior Design'
   - `from_stage` - Previous stage (nullable for initial creation)
   - `to_stage` - New stage
   - `transitioned_at` - Timestamp of transition
-  - `transitioned_by` - User who made the change
+  - `transitioned_by` - User who made the change. **Now plain `TEXT`** (was the same legacy `owner` ENUM as `activities.created_by`; converted by `convertEnumColumnsToText()` / `scripts/convert-owner-enum-to-text.sql`). Before the conversion every insert here failed with `invalid input value for enum owner` — swallowed by best-effort logging, so `stage_transitions` silently recorded **nothing** and funnel/velocity analytics got no data.
 
 - **`deadlines`** - Key dates for analytics dashboard
   - `id`, `name`, `description`, `deadline_date`
